@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Itinerary - {{.Trip.Title}} - VoyaGo</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light" data-trip-id="{{.Trip.ID}}" data-csrf="{{.CSRF}}">
+    {{template "navbar" .}}
+
+    <div class="container pb-5">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <div>
+                <h4 class="mb-0">{{.Trip.Title}}</h4>
+                <small class="text-muted">
+                    {{.Trip.DestinationCity}} ({{.Trip.CountryCode}}) | {{.Trip.StartDate}} s/d {{.Trip.EndDate}}
+                </small>
+            </div>
+            <a href="/" class="btn btn-outline-dark btn-sm">Kembali</a>
+        </div>
+
+        <div id="msgBox" class="alert d-none py-2"></div>
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-body py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div id="weatherText" class="small">
+                    {{if .Weather.City}}
+                        Cuaca <strong>{{.Weather.City}}</strong>: <strong>{{.Weather.TempC}}°C</strong>, {{.Weather.Summary}} (Angin {{.Weather.WindKmh}} km/jam)
+                    {{else}}
+                        Cuaca {{.Trip.DestinationCity}}: belum tersedia
+                    {{end}}
+                </div>
+                <button type="button" id="btnWeather" class="btn btn-outline-primary btn-sm">Cek Cuaca</button>
+            </div>
+        </div>
+
+        {{if .CanManage}}
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-body">
+                <form id="addForm" class="row g-2 align-items-end">
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1">Destinasi</label>
+                        <input type="text" class="form-control form-control-sm" name="destination_name" placeholder="Nama tempat" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Tanggal</label>
+                        <input type="date" class="form-control form-control-sm" name="visit_date" min="{{.Trip.StartDate}}" max="{{.Trip.EndDate}}" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Catatan</label>
+                        <input type="text" class="form-control form-control-sm" name="notes" placeholder="Opsional">
+                    </div>
+                    <div class="col-md-2 d-grid">
+                        <button type="submit" class="btn btn-dark btn-sm">Tambah</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        {{end}}
+
+        <div class="card shadow-sm">
+            <div class="card-body p-0">
+                <table class="table table-striped table-hover mb-0 align-middle">
+                    <thead class="table-light">
+                        <tr>
+                            <th>#</th>
+                            <th>Tanggal</th>
+                            <th>Destinasi</th>
+                            <th>Catatan</th>
+                            {{if .CanManage}}<th class="text-end">Aksi</th>{{end}}
+                        </tr>
+                    </thead>
+                    <tbody id="listBody">
+                        {{range $i, $it := .Items}}
+                        <tr>
+                            <td>{{inc $i}}</td>
+                            <td>{{$it.VisitDate}}</td>
+                            <td><strong>{{$it.DestinationName}}</strong></td>
+                            <td>{{$it.Notes}}</td>
+                            {{if $.CanManage}}
+                            <td class="text-end">
+                                <button type="button" class="btn btn-outline-dark btn-sm edit-btn"
+                                    data-id="{{$it.ID}}" data-dest="{{$it.DestinationName}}"
+                                    data-date="{{$it.VisitDate}}" data-notes="{{$it.Notes}}">Edit</button>
+                                <button type="button" class="btn btn-outline-danger btn-sm del-btn"
+                                    data-id="{{$it.ID}}">Hapus</button>
+                            </td>
+                            {{end}}
+                        </tr>
+                        {{else}}
+                        <tr>
+                            <td colspan="{{if .CanManage}}5{{else}}4{{end}}" class="text-center text-muted py-3">Belum ada jadwal.</td>
+                        </tr>
+                        {{end}}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    (() => {
+        const tripId = Number(document.body.dataset.tripId);
+        const csrf = document.body.dataset.csrf || "";
+        const canManage = "{{.CanManage}}" === "true";
+        const msgBox = document.getElementById("msgBox");
+        const listBody = document.getElementById("listBody");
+
+        const escapeHtml = (str) => String(str ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+
+        const notify = (text, type = "success") => {
+            msgBox.className = `alert alert-${type} py-2`;
+            msgBox.textContent = text;
+            msgBox.classList.remove("d-none");
+        };
+
+        const reqAPI = async (url, method = "GET", body = null) => {
+            const opts = { method, headers: { "X-CSRF-Token": csrf } };
+            if (body) {
+                opts.headers["Content-Type"] = "application/json";
+                opts.body = JSON.stringify(body);
+            }
+            const res = await fetch(url, opts);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Permintaan gagal");
+            return data;
+        };
+
+        const renderList = (items) => {
+            const cols = canManage ? 5 : 4;
+            if (!items || !items.length) {
+                listBody.innerHTML = `<tr><td colspan="${cols}" class="text-center text-muted py-3">Belum ada jadwal.</td></tr>`;
+                return;
+            }
+            listBody.innerHTML = items.map((it, i) => `
+                <tr>
+                    <td>${i + 1}</td>
+                    <td>${escapeHtml(it.visit_date)}</td>
+                    <td><strong>${escapeHtml(it.destination_name)}</strong></td>
+                    <td>${escapeHtml(it.notes || "")}</td>
+                    ${canManage ? `
+                    <td class="text-end">
+                        <button type="button" class="btn btn-outline-dark btn-sm edit-btn"
+                            data-id="${escapeHtml(it.id)}" data-dest="${escapeHtml(it.destination_name)}"
+                            data-date="${escapeHtml(it.visit_date)}" data-notes="${escapeHtml(it.notes || "")}">Edit</button>
+                        <button type="button" class="btn btn-outline-danger btn-sm del-btn"
+                            data-id="${escapeHtml(it.id)}">Hapus</button>
+                    </td>` : ""}
+                </tr>
+            `).join("");
+        };
+
+        const refreshList = async () => {
+            const data = await reqAPI(`/api/itineraries?trip_id=${tripId}`);
+            const rows = Array.isArray(data) ? data : (data.items || []);
+            renderList(rows);
+        };
+
+        const addForm = document.getElementById("addForm");
+        if (addForm) {
+            addForm.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                const fd = new FormData(addForm);
+                try {
+                    await reqAPI("/api/itineraries", "POST", {
+                        trip_id: tripId,
+                        destination_name: fd.get("destination_name"),
+                        visit_date: fd.get("visit_date"),
+                        notes: fd.get("notes")
+                    });
+                    addForm.reset();
+                    await refreshList();
+                    notify("Jadwal ditambahkan.");
+                } catch (err) {
+                    notify(err.message, "danger");
+                }
+            });
+        }
+
+        listBody.addEventListener("click", async (e) => {
+            const del = e.target.closest(".del-btn");
+            if (del) {
+                if (!confirm("Hapus jadwal ini?")) return;
+                try {
+                    await reqAPI(`/api/itineraries/${encodeURIComponent(del.dataset.id)}`, "DELETE");
+                    await refreshList();
+                    notify("Jadwal dihapus.");
+                } catch (err) {
+                    notify(err.message, "danger");
+                }
+                return;
+            }
+
+            const edit = e.target.closest(".edit-btn");
+            if (edit) {
+                const dest = prompt("Nama destinasi:", edit.dataset.dest);
+                if (dest === null) return;
+                const date = prompt("Tanggal (YYYY-MM-DD):", edit.dataset.date);
+                if (date === null) return;
+                const notes = prompt("Catatan:", edit.dataset.notes);
+                if (notes === null) return;
+                try {
+                    await reqAPI(`/api/itineraries/${encodeURIComponent(edit.dataset.id)}`, "PUT", {
+                        destination_name: dest,
+                        visit_date: date,
+                        notes: notes
+                    });
+                    await refreshList();
+                    notify("Jadwal diperbarui.");
+                } catch (err) {
+                    notify(err.message, "danger");
+                }
+            }
+        });
+
+        document.getElementById("btnWeather").addEventListener("click", async () => {
+            try {
+                const w = await reqAPI(`/api/weather?trip_id=${tripId}`);
+                document.getElementById("weatherText").innerHTML =
+                    `Cuaca <strong>${escapeHtml(w.city)}</strong>: <strong>${escapeHtml(w.temp_c)}°C</strong>, ${escapeHtml(w.summary)} (Angin ${escapeHtml(w.wind_kmh)} km/jam)`;
+                notify("Cuaca diperbarui.", "info");
+            } catch (err) {
+                notify(err.message, "danger");
+            }
+        });
+    })();
+    </script>
+</body>
+</html>
