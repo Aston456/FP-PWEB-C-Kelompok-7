@@ -74,6 +74,7 @@
                                 <th>Mata Uang</th>
                                 <th>Budget</th>
                                 <th>Dibuat Oleh</th>
+                                <th>Packing</th>
                                 <th class="text-end">Aksi</th>
                             </tr>
                         </thead>
@@ -87,6 +88,18 @@
                                 <td>{{$t.BaseCurrency}}</td>
                                 <td>{{formatAngka $t.TotalBudget}}</td>
                                 <td>{{$t.CreatorName}}</td>
+                                <td>
+                                    {{if eq $t.CreatedBy $.User.UserID}}
+                                        <a class="btn btn-sm btn-outline-primary"
+                                           href="/trips/{{$t.ID}}/packing">
+                                            Checklist
+                                        </a>
+                                    {{else}}
+                                        <span class="text-muted small">
+                                            Khusus pembuat
+                                        </span>
+                                    {{end}}
+                                </td>
                                 <td class="text-end">
                                     <div class="d-inline-flex gap-1">
                                         <a href="/itineraries?trip_id={{$t.ID}}" class="btn btn-primary btn-sm">Jadwal & Cuaca</a>
@@ -158,7 +171,7 @@
                             </div>
                             {{else}}
                             <tr>
-                                <td colspan="8" class="text-center text-muted py-3">Belum ada trip yang dibuat.</td>
+                                <td colspan="9" class="text-center text-muted py-3">Belum ada trip yang dibuat.</td>
                             </tr>
                             {{end}}
                         </tbody>
