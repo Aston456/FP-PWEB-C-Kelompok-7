@@ -26,7 +26,6 @@ func NewHolidayClient() *HolidayClient {
 	return &HolidayClient{httpClient: &http.Client{Timeout: 8 * time.Second}, baseURL: "https://date.nager.at/api/v3"}
 }
 
-// PublicHolidays mengambil hari libur nasional Nager.Date lalu menyaring sesuai periode trip.
 func (c *HolidayClient) PublicHolidays(ctx context.Context, countryCode, startDate, endDate string) ([]Holiday, error) {
 	countryCode = strings.ToUpper(strings.TrimSpace(countryCode))
 	start, err := time.Parse("2006-01-02", startDate)
