@@ -374,7 +374,6 @@ func packingJSON(w http.ResponseWriter, status int, data any) {
 	_ = json.NewEncoder(w).Encode(data)
 }
 
-// APIHolidays menyediakan data hari libur nasional untuk rentang tanggal trip.
 func (h *Handler) APIHolidays(w http.ResponseWriter, r *http.Request, s SessionInfo) {
 	tripID, ok := h.apiAuthorize(w, r, s)
 	if !ok {
