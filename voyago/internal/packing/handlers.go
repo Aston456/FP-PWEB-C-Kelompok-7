@@ -228,7 +228,6 @@ func parseAssignee(raw string) (*int, error) {
 }
 func packingURL(tripID int) string { return "/trips/" + strconv.Itoa(tripID) + "/packing" }
 
-// APIList mengembalikan daftar perlengkapan untuk pemanggilan dari JavaScript/klien API.
 func (h *Handler) APIList(w http.ResponseWriter, r *http.Request, s SessionInfo) {
 	tripID, ok := h.apiAuthorize(w, r, s)
 	if !ok {
