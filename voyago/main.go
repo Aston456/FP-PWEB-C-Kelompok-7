@@ -10,6 +10,7 @@ import (
 
 	"voyago/internal/core"
 	"voyago/internal/itinerary"
+	"voyago/internal/packing"
 )
 
 func formatAngka(n float64) string {
@@ -57,6 +58,17 @@ func wrapProtected(fn func(w http.ResponseWriter, r *http.Request, s core.Sessio
 	}
 }
 
+func wrapPacking(fn func(w http.ResponseWriter, r *http.Request, s packing.SessionInfo)) protectedHandler {
+	return func(w http.ResponseWriter, r *http.Request, s Session) {
+		fn(w, r, packing.SessionInfo{
+			UserID: s.UserID,
+			Name:   s.Name,
+			Role:   s.Role,
+			CSRF:   s.CSRF,
+		})
+	}
+}
+
 func main() {
 	connectDB()
 	defer db.Close()
@@ -88,6 +100,10 @@ func main() {
 		},
 	})
 
+	packingH := packing.NewHandler(db, func(w http.ResponseWriter, name string, data any) error {
+		return tpl.ExecuteTemplate(w, name, data)
+	})
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/login", coreH.LoginHandler)
@@ -99,6 +115,19 @@ func main() {
 	mux.HandleFunc("POST /trips", requireLogin(wrapProtected(coreH.CreateTripHandler)))
 	mux.HandleFunc("POST /trips/update", requireLogin(wrapProtected(coreH.UpdateTripHandler)))
 	mux.HandleFunc("POST /trips/delete", requireLogin(wrapProtected(coreH.DeleteTripHandler)))
+
+	mux.HandleFunc("GET /trips/{tripID}/packing", requireLogin(wrapPacking(packingH.ServePacking)))
+	mux.HandleFunc("POST /trips/{tripID}/packing/create", requireLogin(wrapPacking(packingH.CreateItem)))
+	mux.HandleFunc("POST /trips/{tripID}/packing/{itemID}/update", requireLogin(wrapPacking(packingH.UpdateItem)))
+	mux.HandleFunc("POST /trips/{tripID}/packing/{itemID}/toggle", requireLogin(wrapPacking(packingH.TogglePacked)))
+	mux.HandleFunc("POST /trips/{tripID}/packing/{itemID}/delete", requireLogin(wrapPacking(packingH.DeleteItem)))
+
+	mux.HandleFunc("GET /api/trips/{tripID}/packing", apiRequireLogin(wrapPacking(packingH.APIList)))
+	mux.HandleFunc("GET /api/trips/{tripID}/holidays", apiRequireLogin(wrapPacking(packingH.APIHolidays)))
+	mux.HandleFunc("POST /api/trips/{tripID}/packing", apiRequireLogin(wrapPacking(packingH.APICreate)))
+	mux.HandleFunc("PUT /api/trips/{tripID}/packing/{itemID}", apiRequireLogin(wrapPacking(packingH.APIUpdate)))
+	mux.HandleFunc("PATCH /api/trips/{tripID}/packing/{itemID}/checklist", apiRequireLogin(wrapPacking(packingH.APITogglePacked)))
+	mux.HandleFunc("DELETE /api/trips/{tripID}/packing/{itemID}", apiRequireLogin(wrapPacking(packingH.APIDelete)))
 
 	mux.HandleFunc("GET /itineraries", requireLogin(wrapProtected(itinH.PageHandler)))
 	mux.HandleFunc("GET /api/weather", apiRequireLogin(wrapProtected(itinH.APIWeatherHandler)))
