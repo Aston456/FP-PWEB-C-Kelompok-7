@@ -8,35 +8,38 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxBodyBytes = 16 << 10 // 16 KB cukup untuk satu pengeluaran
 
-// Handler menerima fungsi UserID dari package main (UserIDFromRequest),
+// Handler menerima fungsi UserID dari package main (currentSession),
 // karena internal/finance tidak boleh meng-import package main.
 type Handler struct {
-	Svc    *Service
-	UserID func(*http.Request) (int64, bool)
+	Svc     *Service
+	UserID  func(*http.Request) (int64, bool)
+	limiter *limiter
 }
 
-// Register memasang route. wrap diisi middleware dari main.go,
-// mis. func(h http.Handler) http.Handler { return RequireLogin(RateLimit(60, time.Minute)(h)) }
-//
-//	fin := finance.NewHandler(finance.NewService(finance.NewSQLRepository(db)), UserIDFromRequest)
-//	fin.Register(mux, func(h http.Handler) http.Handler { return RequireLogin(limit(h)) })
+// Register memasang route. wrap diisi dari main.go (wajib login + CSRF).
+// Urutan tiap route: wrap -> rate limit per user -> cek hak akses trip -> handler.
 func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
-	mux.Handle("GET /trips/{tripID}/expenses", wrap(h.member(h.list)))
-	mux.Handle("POST /trips/{tripID}/expenses", wrap(h.member(h.create)))
-	mux.Handle("PUT /trips/{tripID}/expenses/{expenseID}", wrap(h.member(h.update)))
-	mux.Handle("DELETE /trips/{tripID}/expenses/{expenseID}", wrap(h.member(h.delete)))
+	route := func(pattern string, fn memberFunc) {
+		mux.Handle(pattern, wrap(h.limit(h.member(fn))))
+	}
+	route("GET /api/trips/{tripID}/expenses", h.list)
+	route("POST /api/trips/{tripID}/expenses", h.create)
+	route("PUT /api/trips/{tripID}/expenses/{expenseID}", h.update)
+	route("DELETE /api/trips/{tripID}/expenses/{expenseID}", h.delete)
 
-	mux.Handle("GET /trips/{tripID}/budgets", wrap(h.member(h.listBudgets)))
-	mux.Handle("POST /trips/{tripID}/budgets", wrap(h.member(h.saveBudget))) // upsert per kategori
-	mux.Handle("DELETE /trips/{tripID}/budgets/{budgetID}", wrap(h.member(h.deleteBudget)))
+	route("GET /api/trips/{tripID}/budgets", h.listBudgets)
+	route("POST /api/trips/{tripID}/budgets", h.saveBudget) // upsert per kategori
+	route("DELETE /api/trips/{tripID}/budgets/{budgetID}", h.deleteBudget)
 }
 
+// NewHandler: batas default 120 request per menit per user.
 func NewHandler(svc *Service, userID func(*http.Request) (int64, bool)) *Handler {
-	return &Handler{Svc: svc, UserID: userID}
+	return &Handler{Svc: svc, UserID: userID, limiter: newLimiter(120, time.Minute)}
 }
 
 // ---------- Middleware keanggotaan ----------

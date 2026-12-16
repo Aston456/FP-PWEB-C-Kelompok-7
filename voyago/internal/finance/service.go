@@ -41,6 +41,7 @@ type CreateInput struct {
 const BudgetTotal = "total"
 
 type Budget struct {
+	// ID 0 = anggaran total trip (tabel budgets milik tim): tidak bisa dihapus lewat API.
 	ID        int64  `json:"id"`
 	TripID    int64  `json:"trip_id"`
 	Category  string `json:"category"` // "total" atau salah satu kategori pengeluaran
