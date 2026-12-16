@@ -3,11 +3,75 @@ package finance
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+// ---------- Nominal uang ----------
+
+// Money adalah nominal dalam sen (1/100 satuan mata uang), cocok dengan DECIMAL(15,2)
+// di database. Di JSON berupa angka desimal biasa: masuk sebagai 150000 atau 15.5,
+// keluar sebagai 150000.00 atau 15.50. Float tidak dipakai agar tidak ada selisih pembulatan.
+type Money int64
+
+var errBadMoney = errors.New("nominal tidak valid")
+
+// parseMoney menerima "150000", "15.5", "15.50", "-3"; menolak lebih dari 2 desimal,
+// notasi ilmiah (1e3), dan karakter lain.
+func parseMoney(s string) (Money, error) {
+	s = strings.TrimSpace(s)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	whole, frac, _ := strings.Cut(s, ".")
+	if whole == "" || len(whole) > 14 || len(frac) > 2 {
+		return 0, errBadMoney
+	}
+	for _, part := range []string{whole, frac} {
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return 0, errBadMoney
+			}
+		}
+	}
+	for len(frac) < 2 {
+		frac += "0"
+	}
+	w, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return 0, errBadMoney
+	}
+	f, _ := strconv.ParseInt(frac, 10, 64)
+	v := w*100 + f
+	if neg {
+		v = -v
+	}
+	return Money(v), nil
+}
+
+func (m Money) MarshalJSON() ([]byte, error) {
+	v, sign := int64(m), ""
+	if v < 0 {
+		v, sign = -v, "-"
+	}
+	return []byte(fmt.Sprintf("%s%d.%02d", sign, v/100, v%100)), nil
+}
+
+func (m *Money) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	v, err := parseMoney(strings.Trim(string(b), `"`))
+	if err != nil {
+		return err
+	}
+	*m = v
+	return nil
+}
 
 // ---------- Model ----------
 
@@ -18,60 +82,47 @@ const (
 	RoleMember Role = "member"
 )
 
+// Expense sesuai tabel expenses milik tim.
 type Expense struct {
-	ID          int64     `json:"id"`
-	TripID      int64     `json:"trip_id"`
-	CreatedBy   int64     `json:"created_by"`
-	Description string    `json:"description"`
-	Amount      int64     `json:"amount"` // satuan terkecil (mis. rupiah), bukan float
-	Currency    string    `json:"currency"`
-	Category    string    `json:"category"`
-	SpentAt     time.Time `json:"spent_at"`
+	ID              int64  `json:"id"`
+	TripID          int64  `json:"trip_id"`
+	UserID          int64  `json:"user_id"` // pencatat, selalu diisi server
+	Title           string `json:"title"`
+	Amount          Money  `json:"amount"`
+	Currency        string `json:"currency"`
+	ConvertedAmount Money  `json:"converted_amount"` // dalam mata uang dasar trip, dihitung server
+	ExpenseDate     string `json:"expense_date"`     // YYYY-MM-DD
 }
 
 type CreateInput struct {
-	Description string `json:"description"`
-	Amount      int64  `json:"amount"`
+	Title       string `json:"title"`
+	Amount      Money  `json:"amount"`
 	Currency    string `json:"currency"`
-	Category    string `json:"category"`
-	SpentAt     string `json:"spent_at"` // YYYY-MM-DD
+	ExpenseDate string `json:"expense_date"` // YYYY-MM-DD
 }
 
-// BudgetTotal adalah kategori khusus untuk anggaran keseluruhan trip.
-const BudgetTotal = "total"
-
-type Budget struct {
-	// ID 0 = anggaran total trip (tabel budgets milik tim): tidak bisa dihapus lewat API.
-	ID        int64  `json:"id"`
-	TripID    int64  `json:"trip_id"`
-	Category  string `json:"category"` // "total" atau salah satu kategori pengeluaran
-	Amount    int64  `json:"amount"`   // satuan terkecil
-	Currency  string `json:"currency"`
-	CreatedBy int64  `json:"created_by"`
-	// Spent dihitung server: total pengeluaran dengan mata uang yang sama.
-	// Konversi antar mata uang menyusul lewat exchange_client.
-	Spent int64 `json:"spent"`
+// BudgetSummary: anggaran total trip (tabel budgets) dibandingkan dengan
+// jumlah converted_amount seluruh pengeluaran trip.
+type BudgetSummary struct {
+	TripID     int64  `json:"trip_id"`
+	Currency   string `json:"currency"` // mata uang dasar trip
+	Total      Money  `json:"total"`
+	Spent      Money  `json:"spent"`
+	Remaining  Money  `json:"remaining"` // bisa negatif jika melebihi anggaran
+	OverBudget bool   `json:"over_budget"`
 }
 
 type BudgetInput struct {
-	Category string `json:"category"`
-	Amount   int64  `json:"amount"`
-	Currency string `json:"currency"`
-}
-
-// SpentRow adalah hasil agregasi pengeluaran per kategori dan mata uang.
-type SpentRow struct {
-	Category string
-	Currency string
-	Total    int64
+	Total Money `json:"total"`
 }
 
 // ---------- Error ----------
 
 var (
-	ErrNotMember = errors.New("bukan anggota trip")
-	ErrNotFound  = errors.New("data tidak ditemukan")
-	ErrForbidden = errors.New("tidak punya izin")
+	ErrNotMember       = errors.New("bukan anggota trip")
+	ErrNotFound        = errors.New("data tidak ditemukan")
+	ErrForbidden       = errors.New("tidak punya izin")
+	ErrRateUnavailable = errors.New("kurs mata uang belum tersedia")
 )
 
 // ValidationError aman ditampilkan ke klien.
@@ -84,29 +135,31 @@ func invalid(msg string) error { return ValidationError{Msg: msg} }
 // ---------- Aturan validasi ----------
 
 const (
-	maxAmount      = 1_000_000_000_000
-	maxDescription = 200
-	maxFutureDays  = 1
-	maxPastDays    = 365 * 5
-	listLimit      = 500
+	maxAmount     Money = 1_000_000_000_000 // 10 miliar satuan mata uang (dalam sen)
+	maxTitle            = 150               // sesuai VARCHAR(150)
+	maxFutureDays       = 1
+	maxPastDays         = 365 * 5
+	listLimit           = 500
 )
 
-// Whitelist: apa pun di luar daftar ini ditolak.
+// Whitelist: apa pun di luar daftar ini ditolak (juga melindungi URL permintaan ke API kurs).
 var allowedCurrencies = map[string]bool{
-	"IDR": true, "USD": true, "EUR": true, "JPY": true,
-	"SGD": true, "MYR": true, "THB": true,
-}
-
-var allowedCategories = map[string]bool{
-	"transport": true, "akomodasi": true, "makanan": true,
-	"tiket": true, "belanja": true, "lainnya": true,
+	"IDR": true, "USD": true, "EUR": true, "JPY": true, "SGD": true, "MYR": true, "THB": true,
+	"AUD": true, "CAD": true, "CHF": true, "CNY": true, "GBP": true, "HKD": true,
+	"INR": true, "KRW": true, "NZD": true, "PHP": true,
 }
 
 // ---------- Service ----------
 
+// RateProvider memberi kurs antar mata uang (diimplementasikan ExchangeClient).
+type RateProvider interface {
+	Rate(ctx context.Context, from, to string) (float64, error)
+}
+
 type Service struct {
-	Repo Repository
-	Now  func() time.Time
+	Repo  Repository
+	Now   func() time.Time
+	Rates RateProvider // wajib agar pengeluaran bermata uang selain mata uang dasar trip bisa dicatat
 }
 
 func NewService(repo Repository) *Service {
@@ -122,14 +175,18 @@ func (s *Service) List(ctx context.Context, tripID int64) ([]Expense, error) {
 	return s.Repo.ListExpenses(ctx, tripID, listLimit)
 }
 
-// Create memvalidasi input. TripID dan CreatedBy SELALU dari server, bukan dari klien.
+// Create memvalidasi input dan menghitung converted_amount ke mata uang dasar trip.
+// TripID dan UserID SELALU dari server, bukan dari klien.
 func (s *Service) Create(ctx context.Context, tripID, userID int64, in CreateInput) (Expense, error) {
 	e, err := validate(in, s.Now())
 	if err != nil {
 		return Expense{}, err
 	}
-	e.TripID = tripID
-	e.CreatedBy = userID
+	conv, err := s.convertToBase(ctx, tripID, e.Amount, e.Currency)
+	if err != nil {
+		return Expense{}, err
+	}
+	e.TripID, e.UserID, e.ConvertedAmount = tripID, userID, conv
 
 	id, err := s.Repo.CreateExpense(ctx, e)
 	if err != nil {
@@ -139,116 +196,108 @@ func (s *Service) Create(ctx context.Context, tripID, userID int64, in CreateInp
 	return e, nil
 }
 
-// canModify: hanya pembuat pengeluaran atau owner trip.
-// Pengeluaran dicari di dalam trip yang bersangkutan (mencegah IDOR).
-func (s *Service) canModify(ctx context.Context, tripID, userID int64, role Role, expenseID int64) error {
-	creator, err := s.Repo.GetExpenseCreator(ctx, tripID, expenseID)
+// canModify: hanya pencatat pengeluaran atau owner trip. Pengeluaran dicari di dalam
+// trip yang bersangkutan (mencegah IDOR: mengakses pengeluaran trip lain dengan menebak ID).
+func (s *Service) canModify(ctx context.Context, tripID, userID int64, role Role, expenseID int64) (Expense, error) {
+	old, err := s.Repo.GetExpense(ctx, tripID, expenseID)
 	if err != nil {
-		return err
+		return Expense{}, err
 	}
-	if creator != userID && role != RoleOwner {
-		return ErrForbidden
+	if old.UserID != userID && role != RoleOwner {
+		return Expense{}, ErrForbidden
 	}
-	return nil
+	return old, nil
 }
 
-func (s *Service) Delete(ctx context.Context, tripID, userID int64, role Role, expenseID int64) error {
-	if err := s.canModify(ctx, tripID, userID, role, expenseID); err != nil {
-		return err
-	}
-	return s.Repo.DeleteExpense(ctx, tripID, expenseID)
-}
-
-// Update memakai aturan validasi yang sama dengan Create.
-// created_by tidak pernah berubah.
+// Update memakai validasi yang sama dengan Create. Jika nominal dan mata uang tidak
+// berubah, kurs lama dipertahankan (tidak dihitung ulang dengan kurs hari ini).
 func (s *Service) Update(ctx context.Context, tripID, userID int64, role Role, expenseID int64, in CreateInput) (Expense, error) {
 	e, err := validate(in, s.Now())
 	if err != nil {
 		return Expense{}, err
 	}
-	if err := s.canModify(ctx, tripID, userID, role, expenseID); err != nil {
+	old, err := s.canModify(ctx, tripID, userID, role, expenseID)
+	if err != nil {
 		return Expense{}, err
 	}
-	e.ID = expenseID
-	e.TripID = tripID
+	if e.Amount == old.Amount && e.Currency == old.Currency {
+		e.ConvertedAmount = old.ConvertedAmount
+	} else if e.ConvertedAmount, err = s.convertToBase(ctx, tripID, e.Amount, e.Currency); err != nil {
+		return Expense{}, err
+	}
+	e.ID, e.TripID, e.UserID = expenseID, tripID, old.UserID // pencatat asli tidak berubah
 	if err := s.Repo.UpdateExpense(ctx, e); err != nil {
 		return Expense{}, err
 	}
-	return s.Repo.GetExpense(ctx, tripID, expenseID)
+	return e, nil
 }
 
-// ---------- Anggaran (budget) ----------
+func (s *Service) Delete(ctx context.Context, tripID, userID int64, role Role, expenseID int64) error {
+	if _, err := s.canModify(ctx, tripID, userID, role, expenseID); err != nil {
+		return err
+	}
+	return s.Repo.DeleteExpense(ctx, tripID, expenseID)
+}
 
-// ListBudgets mengembalikan anggaran beserta pengeluaran yang sudah terpakai.
-func (s *Service) ListBudgets(ctx context.Context, tripID int64) ([]Budget, error) {
-	budgets, err := s.Repo.ListBudgets(ctx, tripID)
+// convertToBase mengonversi nominal ke mata uang dasar trip.
+func (s *Service) convertToBase(ctx context.Context, tripID int64, amount Money, currency string) (Money, error) {
+	base, err := s.Repo.TripBaseCurrency(ctx, tripID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	rows, err := s.Repo.SpentByCategory(ctx, tripID)
+	if base == currency {
+		return amount, nil
+	}
+	if s.Rates == nil {
+		return 0, ErrRateUnavailable
+	}
+	rate, err := s.Rates.Rate(ctx, currency, base)
 	if err != nil {
-		return nil, err
-	}
-	for i := range budgets {
-		for _, r := range rows {
-			if r.Currency != budgets[i].Currency {
-				continue
-			}
-			if budgets[i].Category == BudgetTotal || budgets[i].Category == r.Category {
-				budgets[i].Spent += r.Total
-			}
+		var ve ValidationError
+		if errors.As(err, &ve) {
+			return 0, invalid("mata uang dasar trip (" + base + ") belum didukung untuk konversi")
 		}
+		return 0, fmt.Errorf("%w: %v", ErrRateUnavailable, err)
 	}
-	return budgets, nil
+	return Money(math.Round(float64(amount) * rate)), nil
 }
 
-// SaveBudget membuat atau memperbarui anggaran (satu per kategori per trip).
+// ---------- Anggaran total trip ----------
+
+func (s *Service) GetBudget(ctx context.Context, tripID int64) (BudgetSummary, error) {
+	cur, total, spent, err := s.Repo.BudgetTotals(ctx, tripID)
+	if err != nil {
+		return BudgetSummary{}, err
+	}
+	return BudgetSummary{
+		TripID:     tripID,
+		Currency:   cur,
+		Total:      total,
+		Spent:      spent,
+		Remaining:  total - spent,
+		OverBudget: total > 0 && spent > total,
+	}, nil
+}
+
+// SetBudget mengubah anggaran total trip (dalam mata uang dasar trip).
 // Hanya owner trip yang boleh mengatur anggaran.
-func (s *Service) SaveBudget(ctx context.Context, tripID, userID int64, role Role, in BudgetInput) (Budget, error) {
+func (s *Service) SetBudget(ctx context.Context, tripID int64, role Role, in BudgetInput) (BudgetSummary, error) {
 	if role != RoleOwner {
-		return Budget{}, ErrForbidden
+		return BudgetSummary{}, ErrForbidden
 	}
-	b, err := validateBudget(in)
-	if err != nil {
-		return Budget{}, err
+	if in.Total < 0 || in.Total > maxAmount {
+		return BudgetSummary{}, invalid("anggaran harus antara 0 dan batas maksimum")
 	}
-	b.TripID = tripID
-	b.CreatedBy = userID
-
-	id, err := s.Repo.UpsertBudget(ctx, b)
-	if err != nil {
-		return Budget{}, err
+	if err := s.Repo.SetTotalBudget(ctx, tripID, in.Total); err != nil {
+		return BudgetSummary{}, err
 	}
-	b.ID = id
-	return b, nil
-}
-
-func (s *Service) DeleteBudget(ctx context.Context, tripID int64, role Role, budgetID int64) error {
-	if role != RoleOwner {
-		return ErrForbidden
-	}
-	return s.Repo.DeleteBudget(ctx, tripID, budgetID)
-}
-
-func validateBudget(in BudgetInput) (Budget, error) {
-	cat := strings.ToLower(strings.TrimSpace(in.Category))
-	if cat != BudgetTotal && !allowedCategories[cat] {
-		return Budget{}, invalid("kategori anggaran tidak valid")
-	}
-	if in.Amount <= 0 || in.Amount > maxAmount {
-		return Budget{}, invalid("nominal anggaran harus lebih dari 0 dan tidak melebihi batas")
-	}
-	cur := strings.ToUpper(strings.TrimSpace(in.Currency))
-	if !allowedCurrencies[cur] {
-		return Budget{}, invalid("mata uang tidak didukung")
-	}
-	return Budget{Category: cat, Amount: in.Amount, Currency: cur}, nil
+	return s.GetBudget(ctx, tripID)
 }
 
 func validate(in CreateInput, now time.Time) (Expense, error) {
-	desc := sanitizeText(in.Description)
-	if n := utf8.RuneCountInString(desc); n == 0 || n > maxDescription {
-		return Expense{}, invalid("deskripsi wajib diisi, maksimal 200 karakter")
+	title := sanitizeText(in.Title)
+	if n := utf8.RuneCountInString(title); n == 0 || n > maxTitle {
+		return Expense{}, invalid("judul wajib diisi, maksimal 150 karakter")
 	}
 	if in.Amount <= 0 || in.Amount > maxAmount {
 		return Expense{}, invalid("nominal harus lebih dari 0 dan tidak melebihi batas")
@@ -257,23 +306,18 @@ func validate(in CreateInput, now time.Time) (Expense, error) {
 	if !allowedCurrencies[cur] {
 		return Expense{}, invalid("mata uang tidak didukung")
 	}
-	cat := strings.ToLower(strings.TrimSpace(in.Category))
-	if !allowedCategories[cat] {
-		return Expense{}, invalid("kategori tidak valid")
-	}
-	spent, err := time.Parse("2006-01-02", strings.TrimSpace(in.SpentAt))
+	date, err := time.Parse("2006-01-02", strings.TrimSpace(in.ExpenseDate))
 	if err != nil {
 		return Expense{}, invalid("tanggal harus berformat YYYY-MM-DD")
 	}
-	if spent.After(now.AddDate(0, 0, maxFutureDays)) || spent.Before(now.AddDate(0, 0, -maxPastDays)) {
+	if date.After(now.AddDate(0, 0, maxFutureDays)) || date.Before(now.AddDate(0, 0, -maxPastDays)) {
 		return Expense{}, invalid("tanggal di luar rentang yang diizinkan")
 	}
 	return Expense{
-		Description: desc,
+		Title:       title,
 		Amount:      in.Amount,
 		Currency:    cur,
-		Category:    cat,
-		SpentAt:     spent,
+		ExpenseDate: date.Format("2006-01-02"),
 	}, nil
 }
 
