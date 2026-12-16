@@ -16,7 +16,7 @@
     {{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
     <section class="card shadow-sm mb-4"><div class="card-body">
         <div class="d-flex justify-content-between mb-2"><strong>Progres packing</strong><span>{{.PackedCount}} dari {{.TotalCount}} barang ({{.Progress}}%)</span></div>
-        <div class="progress" role="progressbar" aria-label="Progres packing" aria-valuenow="{{.Progress}}" aria-valuemin="0" aria-valuemax="100" style="height: 12px"><div class="progress-bar" style="width: {{.Progress}}%"></div></div>
+        <div class="progress" role="progressbar" aria-label="Progres packing" aria-valuenow="{{.Progress}}" aria-valuemin="0" aria-valuemax="100" style="height: 12px"><div class="progress-bar" data-progress="{{.Progress}}"></div></div>
     </div></section>
 
     <section class="card shadow-sm mb-4"><div class="card-header bg-white"><strong>Tambah Perlengkapan</strong></div><div class="card-body">
@@ -57,5 +57,19 @@
 
     {{if .Holidays}}<section class="card shadow-sm mt-4"><div class="card-header bg-white"><strong>Hari Libur Selama Perjalanan</strong></div><ul class="list-group list-group-flush">{{range .Holidays}}<li class="list-group-item"><strong>{{.Date}}</strong> — {{if .LocalName}}{{.LocalName}}{{else}}{{.Name}}{{end}}</li>{{end}}</ul></section>{{else if eq (len .Holidays) 0}}{{if eq .Error ""}}{{if eq (len .Holidays) 0}}{{end}}{{end}}{{end}}
 </main>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll(".progress-bar[data-progress]").forEach(function (bar) {
+        const value = Number.parseInt(bar.dataset.progress || "0", 10);
+
+        const progress = Number.isFinite(value)
+            ? Math.min(100, Math.max(0, value))
+            : 0;
+
+        bar.style.width = progress + "%";
+        bar.setAttribute("aria-valuenow", String(progress));
+    });
+});
+</script>
 </body>
 </html>
