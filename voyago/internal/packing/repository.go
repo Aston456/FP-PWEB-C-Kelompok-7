@@ -23,12 +23,26 @@ func (r *Repository) IsTripCreator(ctx context.Context, tripID, userID int) (boo
 	return err == nil, err
 }
 
+func (r *Repository) TripExists(ctx context.Context, tripID int) (bool, error) {
+    var exists int
+
+    err := r.db.QueryRowContext(ctx,
+        `SELECT 1 FROM trips WHERE id = ? LIMIT 1`,
+        tripID,
+    ).Scan(&exists)
+
+    if errors.Is(err, sql.ErrNoRows) {
+        return false, nil
+    }
+
+    return err == nil, err
+}
 func (r *Repository) TripInfo(ctx context.Context, tripID int) (TripInfo, error) {
 	var t TripInfo
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, title, country_code, start_date, end_date
+		SELECT id, title, country_code, start_date, end_date, created_by
 		FROM trips WHERE id = ?`, tripID,
-	).Scan(&t.ID, &t.Title, &t.CountryCode, &t.StartDate, &t.EndDate)
+	).Scan(&t.ID, &t.Title, &t.CountryCode, &t.StartDate, &t.EndDate, &t.CreatedBy)
 	return t, err
 }
 

@@ -37,7 +37,7 @@ type Item struct {
 	IsPacked     bool
 }
 type TripInfo struct {
-	ID                                     int
+	ID, CreatedBy                          int
 	Title, CountryCode, StartDate, EndDate string
 }
 type Assignee struct {
@@ -64,7 +64,7 @@ func (h *Handler) ServePacking(w http.ResponseWriter, r *http.Request, s Session
 		http.NotFound(w, r)
 		return
 	}
-	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID)
+	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID, s.Role)
 	if err != nil {
 		http.Error(w, "Gagal memeriksa akses trip", http.StatusInternalServerError)
 		return
@@ -83,7 +83,7 @@ func (h *Handler) ServePacking(w http.ResponseWriter, r *http.Request, s Session
 		http.Error(w, "Gagal memuat perlengkapan", http.StatusInternalServerError)
 		return
 	}
-	assignees, err := h.service.Assignees(r.Context(), s.UserID)
+	assignees, err := h.service.Assignees(r.Context(), trip.CreatedBy)
 	if err != nil {
 		http.Error(w, "Gagal memuat pengguna", http.StatusInternalServerError)
 		return
@@ -197,7 +197,7 @@ func (h *Handler) authorizeMutation(w http.ResponseWriter, r *http.Request, s Se
 		http.NotFound(w, r)
 		return 0, false
 	}
-	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID)
+	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID, s.Role)
 	if err != nil {
 		http.Error(w, "Gagal memeriksa akses trip", 500)
 		return 0, false
@@ -339,7 +339,7 @@ func (h *Handler) apiAuthorize(w http.ResponseWriter, r *http.Request, s Session
 		packingJSON(w, http.StatusNotFound, map[string]string{"error": "trip tidak ditemukan"})
 		return 0, false
 	}
-	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID)
+	allowed, err := h.service.CanAccess(r.Context(), tripID, s.UserID, s.Role)
 	if err != nil {
 		packingJSON(w, http.StatusInternalServerError, map[string]string{"error": "gagal memeriksa akses trip"})
 		return 0, false

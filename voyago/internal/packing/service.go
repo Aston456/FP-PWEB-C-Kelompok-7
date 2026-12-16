@@ -14,6 +14,9 @@ func (s *Service) CanAccess(ctx context.Context, tripID, userID int) (bool, erro
 	if tripID <= 0 || userID <= 0 {
 		return false, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(role), "admin") {
+        return s.repo.TripExists(ctx, tripID)
+    }
 	return s.repo.IsTripCreator(ctx, tripID, userID)
 }
 func (s *Service) TripInfo(ctx context.Context, tripID int) (TripInfo, error) {
