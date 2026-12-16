@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"voyago/internal/core"
+	"voyago/internal/finance"
 	"voyago/internal/itinerary"
 	"voyago/internal/packing"
 )
@@ -67,6 +68,22 @@ func wrapPacking(fn func(w http.ResponseWriter, r *http.Request, s packing.Sessi
 			CSRF:   s.CSRF,
 		})
 	}
+}
+
+// financeUserID: identitas user HANYA dari session login, tidak pernah dari body/query.
+func financeUserID(r *http.Request) (int64, bool) {
+	s, ok := currentSession(r)
+	if !ok || s.UserID <= 0 {
+		return 0, false
+	}
+	return int64(s.UserID), true
+}
+
+// financeAuth: wajib login + cek CSRF untuk POST/PUT/DELETE, balasan berbentuk JSON.
+func financeAuth(next http.Handler) http.Handler {
+	return apiRequireLogin(func(w http.ResponseWriter, r *http.Request, _ Session) {
+		next.ServeHTTP(w, r)
+	})
 }
 
 func main() {
@@ -135,6 +152,15 @@ func main() {
 	mux.HandleFunc("POST /api/itineraries", apiRequireLogin(wrapProtected(itinH.APICreateHandler)))
 	mux.HandleFunc("PUT /api/itineraries/{id}", apiRequireLogin(wrapProtected(itinH.APIUpdateHandler)))
 	mux.HandleFunc("DELETE /api/itineraries/{id}", apiRequireLogin(wrapProtected(itinH.APIDeleteHandler)))
+
+	// ---- Finance: pengeluaran & anggaran ----
+	// /api/trips/{tripID}/expenses  (GET, POST)  dan  .../expenses/{expenseID} (PUT, DELETE)
+	// /api/trips/{tripID}/budgets   (GET, POST)  dan  .../budgets/{budgetID}   (DELETE)
+	// /api/exchange-rate?from=USD&to=IDR (GET)
+	finSvc := finance.NewService(finance.NewSQLRepository(db))
+	finSvc.Rates = finance.NewExchangeClient() // API kurs (Frankfurter) untuk konversi mata uang
+	finH := finance.NewHandler(finSvc, financeUserID)
+	finH.Register(mux, financeAuth)
 
 	srv := &http.Server{
 		Addr:              ":8080",
