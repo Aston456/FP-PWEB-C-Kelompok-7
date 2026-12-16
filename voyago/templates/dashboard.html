@@ -89,7 +89,7 @@
                                 <td>{{formatAngka $t.TotalBudget}}</td>
                                 <td>{{$t.CreatorName}}</td>
                                 <td>
-                                    {{if eq $t.CreatedBy $.User.UserID}}
+                                    {{if or (eq $.User.Role "admin") (eq $t.CreatedBy $.User.UserID)}}
                                         <a class="btn btn-sm btn-outline-primary"
                                            href="/trips/{{$t.ID}}/packing">
                                             Checklist
