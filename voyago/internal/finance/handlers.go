@@ -35,6 +35,9 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 	route("GET /api/trips/{tripID}/budgets", h.listBudgets)
 	route("POST /api/trips/{tripID}/budgets", h.saveBudget) // upsert per kategori
 	route("DELETE /api/trips/{tripID}/budgets/{budgetID}", h.deleteBudget)
+
+	// Kurs tidak terikat trip: cukup login (dan tetap kena rate limit).
+	mux.Handle("GET /api/exchange-rate", wrap(h.limit(http.HandlerFunc(h.exchangeRate))))
 }
 
 // NewHandler: batas default 120 request per menit per user.
@@ -137,6 +140,33 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request, tripID, userID 
 		return
 	}
 	writeJSON(w, http.StatusOK, e)
+}
+
+// exchangeRate: GET /api/exchange-rate?from=USD&to=IDR  ->  {"from":"USD","to":"IDR","rate":16250.5}
+func (h *Handler) exchangeRate(w http.ResponseWriter, r *http.Request) {
+	// Cek login juga di sini (tidak hanya mengandalkan wrap), seperti pada route trip.
+	if _, ok := h.UserID(r); !ok {
+		writeError(w, http.StatusUnauthorized, "silakan login terlebih dahulu")
+		return
+	}
+	if h.Svc.Rates == nil {
+		writeError(w, http.StatusServiceUnavailable, "layanan kurs belum diaktifkan")
+		return
+	}
+	from := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("from")))
+	to := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("to")))
+
+	rate, err := h.Svc.Rates.Rate(r.Context(), from, to)
+	var ve ValidationError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "rate": rate})
+	case errors.As(err, &ve):
+		writeError(w, http.StatusUnprocessableEntity, ve.Msg)
+	default:
+		log.Printf("finance: ambil kurs %s->%s: %v", from, to, err)
+		writeError(w, http.StatusBadGateway, "layanan kurs sedang tidak tersedia")
+	}
 }
 
 func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request, tripID, _ int64, _ Role) {
