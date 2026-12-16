@@ -10,7 +10,7 @@ type Service struct{ repo *Repository }
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
-func (s *Service) CanAccess(ctx context.Context, tripID, userID int) (bool, error) {
+func (s *Service) CanAccess(ctx context.Context, tripID, userID int, role string) (bool, error) {
 	if tripID <= 0 || userID <= 0 {
 		return false, nil
 	}
