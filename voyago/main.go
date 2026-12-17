@@ -153,14 +153,20 @@ func main() {
 	mux.HandleFunc("PUT /api/itineraries/{id}", apiRequireLogin(wrapProtected(itinH.APIUpdateHandler)))
 	mux.HandleFunc("DELETE /api/itineraries/{id}", apiRequireLogin(wrapProtected(itinH.APIDeleteHandler)))
 
-	// ---- Finance: pengeluaran & anggaran ----
-	// /api/trips/{tripID}/expenses  (GET, POST)  dan  .../expenses/{expenseID} (PUT, DELETE)
-	// /api/trips/{tripID}/budgets   (GET, POST)  dan  .../budgets/{budgetID}   (DELETE)
+	// ---- Finance: pengeluaran & anggaran total trip ----
+	// /api/trips/{tripID}/expenses   (GET, POST)  dan  .../expenses/{expenseID} (PUT, DELETE)
+	// /api/trips/{tripID}/budget     (GET, PUT)
 	// /api/exchange-rate?from=USD&to=IDR (GET)
 	finSvc := finance.NewService(finance.NewSQLRepository(db))
 	finSvc.Rates = finance.NewExchangeClient() // API kurs (Frankfurter) untuk konversi mata uang
 	finH := finance.NewHandler(finSvc, financeUserID)
 	finH.Register(mux, financeAuth)
+	finH.Render = func(w http.ResponseWriter, name string, data any) error {
+		return tpl.ExecuteTemplate(w, name, data)
+	}
+	mux.HandleFunc("GET /trips/{tripID}/expenses", requireLogin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		finH.Page(w, r, finance.PageUser{UserID: s.UserID, Name: s.Name, Role: s.Role, CSRF: s.CSRF})
+	}))
 
 	srv := &http.Server{
 		Addr:              ":8080",
