@@ -19,6 +19,7 @@ type Handler struct {
 	Svc     *Service
 	UserID  func(*http.Request) (int64, bool)
 	limiter *limiter
+	Render  Renderer // dipakai Page (halaman HTML); diisi dari main.go
 }
 
 // Register memasang route. wrap diisi dari main.go (wajib login + CSRF).
@@ -32,9 +33,8 @@ func (h *Handler) Register(mux *http.ServeMux, wrap func(http.Handler) http.Hand
 	route("PUT /api/trips/{tripID}/expenses/{expenseID}", h.update)
 	route("DELETE /api/trips/{tripID}/expenses/{expenseID}", h.delete)
 
-	route("GET /api/trips/{tripID}/budgets", h.listBudgets)
-	route("POST /api/trips/{tripID}/budgets", h.saveBudget) // upsert per kategori
-	route("DELETE /api/trips/{tripID}/budgets/{budgetID}", h.deleteBudget)
+	route("GET /api/trips/{tripID}/budget", h.getBudget)
+	route("PUT /api/trips/{tripID}/budget", h.setBudget)
 
 	// Kurs tidak terikat trip: cukup login (dan tetap kena rate limit).
 	mux.Handle("GET /api/exchange-rate", wrap(h.limit(http.HandlerFunc(h.exchangeRate))))
@@ -80,8 +80,7 @@ func (h *Handler) member(next memberFunc) http.Handler {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request, tripID, _ int64, _ Role) {
 	items, err := h.Svc.List(r.Context(), tripID)
-	if err != nil {
-		serverError(w, "list pengeluaran", err)
+	if h.fail(w, "list pengeluaran", err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -94,34 +93,10 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, tripID, userID 
 		return
 	}
 	e, err := h.Svc.Create(r.Context(), tripID, userID, in)
-	if err != nil {
-		var ve ValidationError
-		if errors.As(err, &ve) {
-			writeError(w, http.StatusUnprocessableEntity, ve.Msg)
-			return
-		}
-		serverError(w, "simpan pengeluaran", err)
+	if h.fail(w, "simpan pengeluaran", err) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, e)
-}
-
-func (h *Handler) delete(w http.ResponseWriter, r *http.Request, tripID, userID int64, role Role) {
-	expenseID, err := parseID(r.PathValue("expenseID"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "id pengeluaran tidak valid")
-		return
-	}
-	switch err := h.Svc.Delete(r.Context(), tripID, userID, role, expenseID); {
-	case err == nil:
-		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, ErrNotFound):
-		writeError(w, http.StatusNotFound, "pengeluaran tidak ditemukan")
-	case errors.Is(err, ErrForbidden):
-		writeError(w, http.StatusForbidden, "tidak punya izin menghapus pengeluaran ini")
-	default:
-		serverError(w, "hapus pengeluaran", err)
-	}
 }
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request, tripID, userID int64, role Role) {
@@ -140,6 +115,39 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request, tripID, userID 
 		return
 	}
 	writeJSON(w, http.StatusOK, e)
+}
+
+func (h *Handler) delete(w http.ResponseWriter, r *http.Request, tripID, userID int64, role Role) {
+	expenseID, err := parseID(r.PathValue("expenseID"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "id pengeluaran tidak valid")
+		return
+	}
+	if h.fail(w, "hapus pengeluaran", h.Svc.Delete(r.Context(), tripID, userID, role, expenseID)) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) getBudget(w http.ResponseWriter, r *http.Request, tripID, _ int64, _ Role) {
+	b, err := h.Svc.GetBudget(r.Context(), tripID)
+	if h.fail(w, "ambil anggaran", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+func (h *Handler) setBudget(w http.ResponseWriter, r *http.Request, tripID, _ int64, role Role) {
+	var in BudgetInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "format permintaan tidak valid")
+		return
+	}
+	b, err := h.Svc.SetBudget(r.Context(), tripID, role, in)
+	if h.fail(w, "simpan anggaran", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
 }
 
 // exchangeRate: GET /api/exchange-rate?from=USD&to=IDR  ->  {"from":"USD","to":"IDR","rate":16250.5}
@@ -169,39 +177,6 @@ func (h *Handler) exchangeRate(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request, tripID, _ int64, _ Role) {
-	items, err := h.Svc.ListBudgets(r.Context(), tripID)
-	if h.fail(w, "list anggaran", err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, items)
-}
-
-func (h *Handler) saveBudget(w http.ResponseWriter, r *http.Request, tripID, userID int64, role Role) {
-	var in BudgetInput
-	if err := decodeJSON(w, r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, "format permintaan tidak valid")
-		return
-	}
-	b, err := h.Svc.SaveBudget(r.Context(), tripID, userID, role, in)
-	if h.fail(w, "simpan anggaran", err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, b)
-}
-
-func (h *Handler) deleteBudget(w http.ResponseWriter, r *http.Request, tripID, _ int64, role Role) {
-	budgetID, err := parseID(r.PathValue("budgetID"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "id anggaran tidak valid")
-		return
-	}
-	if h.fail(w, "hapus anggaran", h.Svc.DeleteBudget(r.Context(), tripID, role, budgetID)) {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // fail memetakan error service ke respons HTTP; true jika error sudah ditangani.
 func (h *Handler) fail(w http.ResponseWriter, op string, err error) bool {
 	if err == nil {
@@ -215,6 +190,9 @@ func (h *Handler) fail(w http.ResponseWriter, op string, err error) bool {
 		writeError(w, http.StatusNotFound, "data tidak ditemukan")
 	case errors.Is(err, ErrForbidden):
 		writeError(w, http.StatusForbidden, "tidak punya izin untuk aksi ini")
+	case errors.Is(err, ErrRateUnavailable):
+		log.Printf("finance: %s: %v", op, err)
+		writeError(w, http.StatusBadGateway, "kurs mata uang belum tersedia, coba lagi sebentar lagi")
 	default:
 		serverError(w, op, err)
 	}
