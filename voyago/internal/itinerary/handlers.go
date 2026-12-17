@@ -128,6 +128,7 @@ func (h *Handler) PageHandler(w http.ResponseWriter, r *http.Request, s core.Ses
 		"Trip":      trip,
 		"Items":     items,
 		"Weather":   weather,
+		"Forecast":   weather.Forecast,
 		"CanManage": canManage(s, trip.CreatedBy),
 		"Error":     "",
 	})
