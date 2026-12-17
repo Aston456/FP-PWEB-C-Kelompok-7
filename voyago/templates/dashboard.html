@@ -103,6 +103,9 @@
                                 <td class="text-end">
                                     <div class="d-inline-flex gap-1">
                                         <a href="/itineraries?trip_id={{$t.ID}}" class="btn btn-primary btn-sm">Jadwal & Cuaca</a>
+                                        {{if or (eq $.User.Role "admin") (eq $t.CreatedBy $.User.UserID)}}
+                                        <a href="/trips/{{$t.ID}}/expenses" class="btn btn-success btn-sm">Pengeluaran</a>
+                                        {{end}}
                                         <button type="button" class="btn btn-outline-dark btn-sm"
                                             data-bs-toggle="modal" data-bs-target="#editTripModal-{{$t.ID}}">
                                             Edit
