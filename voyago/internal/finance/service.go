@@ -54,7 +54,7 @@ func (m Money) MarshalJSON() ([]byte, error) {
 	if v < 0 {
 		v, sign = -v, "-"
 	}
-	return []byte(fmt.Sprintf("%s%d.%02d", sign, v/100, v%100)), nil
+	return fmt.Appendf(nil, "%s%d.%02d", sign, v/100, v%100), nil
 }
 
 func (m *Money) UnmarshalJSON(b []byte) error {
