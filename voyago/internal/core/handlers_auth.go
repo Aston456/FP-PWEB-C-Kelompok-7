@@ -199,68 +199,6 @@ func (h *Handler) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (h *Handler) UsersHandler(w http.ResponseWriter, r *http.Request, s SessionInfo) {
-	rows, err := h.deps.DB.Query("SELECT id, name, email, role FROM users ORDER BY id ASC")
-	if err != nil {
-		http.Error(w, "Gagal mengambil data user", http.StatusInternalServerError)
-		return
-	}
-	defer rows.Close()
-
-	var users []UserRecord
-	for rows.Next() {
-		var u UserRecord
-		if err := rows.Scan(&u.ID, &u.Name, &u.Email, &u.Role); err == nil {
-			users = append(users, u)
-		}
-	}
-
-	_ = h.deps.Tpl(w, "users.html", map[string]any{
-		"User":  s,
-		"CSRF":  s.CSRF,
-		"Users": users,
-		"Error": "",
-	})
-}
-
-func (h *Handler) CreateUserHandler(w http.ResponseWriter, r *http.Request, s SessionInfo) {
-	name := strings.TrimSpace(r.FormValue("name"))
-	email := strings.TrimSpace(strings.ToLower(r.FormValue("email")))
-	password := r.FormValue("password")
-	role := strings.TrimSpace(r.FormValue("role"))
-
-	if role != "admin" && role != "trip_leader" && role != "member" {
-		role = "member"
-	}
-
-	if name == "" || email == "" || len(password) < 6 {
-		http.Error(w, "Nama, email, dan password (min. 6 karakter) wajib diisi", http.StatusBadRequest)
-		return
-	}
-
-	hash, err := h.deps.HashPassword(password)
-	if err != nil {
-		http.Error(w, "Gagal mengenkripsi password", http.StatusInternalServerError)
-		return
-	}
-
-	_, err = h.deps.DB.Exec(
-		"INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)",
-		name, email, hash, role,
-	)
-	if err != nil {
-		if h.deps.MySQLErrNo != nil && h.deps.MySQLErrNo(err) == 1062 {
-			http.Error(w, "Email sudah terdaftar", http.StatusConflict)
-			return
-		}
-		http.Error(w, "Gagal menyimpan user baru", http.StatusInternalServerError)
-		return
-	}
-
-	_ = s
-	http.Redirect(w, r, "/users", http.StatusSeeOther)
-}
-
 func writeCoreJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
