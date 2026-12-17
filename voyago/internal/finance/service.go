@@ -13,10 +13,6 @@ import (
 )
 
 // ---------- Nominal uang ----------
-
-// Money adalah nominal dalam sen (1/100 satuan mata uang), cocok dengan DECIMAL(15,2)
-// di database. Di JSON berupa angka desimal biasa: masuk sebagai 150000 atau 15.5,
-// keluar sebagai 150000.00 atau 15.50. Float tidak dipakai agar tidak ada selisih pembulatan.
 type Money int64
 
 var errBadMoney = errors.New("nominal tidak valid")
@@ -86,7 +82,8 @@ const (
 type Expense struct {
 	ID              int64  `json:"id"`
 	TripID          int64  `json:"trip_id"`
-	UserID          int64  `json:"user_id"` // pencatat, selalu diisi server
+	UserID          int64  `json:"user_id"`   // pencatat, selalu diisi server
+	UserName        string `json:"user_name"` // nama pencatat (terisi saat membaca daftar)
 	Title           string `json:"title"`
 	Amount          Money  `json:"amount"`
 	Currency        string `json:"currency"`
@@ -101,8 +98,6 @@ type CreateInput struct {
 	ExpenseDate string `json:"expense_date"` // YYYY-MM-DD
 }
 
-// BudgetSummary: anggaran total trip (tabel budgets) dibandingkan dengan
-// jumlah converted_amount seluruh pengeluaran trip.
 type BudgetSummary struct {
 	TripID     int64  `json:"trip_id"`
 	Currency   string `json:"currency"` // mata uang dasar trip
@@ -132,8 +127,6 @@ func (e ValidationError) Error() string { return e.Msg }
 
 func invalid(msg string) error { return ValidationError{Msg: msg} }
 
-// ---------- Aturan validasi ----------
-
 const (
 	maxAmount     Money = 1_000_000_000_000 // 10 miliar satuan mata uang (dalam sen)
 	maxTitle            = 150               // sesuai VARCHAR(150)
@@ -142,7 +135,6 @@ const (
 	listLimit           = 500
 )
 
-// Whitelist: apa pun di luar daftar ini ditolak (juga melindungi URL permintaan ke API kurs).
 var allowedCurrencies = map[string]bool{
 	"IDR": true, "USD": true, "EUR": true, "JPY": true, "SGD": true, "MYR": true, "THB": true,
 	"AUD": true, "CAD": true, "CHF": true, "CNY": true, "GBP": true, "HKD": true,
@@ -150,8 +142,6 @@ var allowedCurrencies = map[string]bool{
 }
 
 // ---------- Service ----------
-
-// RateProvider memberi kurs antar mata uang (diimplementasikan ExchangeClient).
 type RateProvider interface {
 	Rate(ctx context.Context, from, to string) (float64, error)
 }
@@ -159,24 +149,31 @@ type RateProvider interface {
 type Service struct {
 	Repo  Repository
 	Now   func() time.Time
-	Rates RateProvider // wajib agar pengeluaran bermata uang selain mata uang dasar trip bisa dicatat
+	Rates RateProvider
 }
 
 func NewService(repo Repository) *Service {
 	return &Service{Repo: repo, Now: time.Now}
 }
 
-// MemberRole mengembalikan role user di trip, atau ErrNotMember.
 func (s *Service) MemberRole(ctx context.Context, tripID, userID int64) (Role, error) {
 	return s.Repo.GetMemberRole(ctx, tripID, userID)
+}
+
+func (s *Service) TripSummary(ctx context.Context, tripID int64) (title, baseCurrency string, err error) {
+	if title, err = s.Repo.TripTitle(ctx, tripID); err != nil {
+		return "", "", err
+	}
+	if baseCurrency, err = s.Repo.TripBaseCurrency(ctx, tripID); err != nil {
+		return "", "", err
+	}
+	return title, baseCurrency, nil
 }
 
 func (s *Service) List(ctx context.Context, tripID int64) ([]Expense, error) {
 	return s.Repo.ListExpenses(ctx, tripID, listLimit)
 }
 
-// Create memvalidasi input dan menghitung converted_amount ke mata uang dasar trip.
-// TripID dan UserID SELALU dari server, bukan dari klien.
 func (s *Service) Create(ctx context.Context, tripID, userID int64, in CreateInput) (Expense, error) {
 	e, err := validate(in, s.Now())
 	if err != nil {
@@ -196,8 +193,6 @@ func (s *Service) Create(ctx context.Context, tripID, userID int64, in CreateInp
 	return e, nil
 }
 
-// canModify: hanya pencatat pengeluaran atau owner trip. Pengeluaran dicari di dalam
-// trip yang bersangkutan (mencegah IDOR: mengakses pengeluaran trip lain dengan menebak ID).
 func (s *Service) canModify(ctx context.Context, tripID, userID int64, role Role, expenseID int64) (Expense, error) {
 	old, err := s.Repo.GetExpense(ctx, tripID, expenseID)
 	if err != nil {
@@ -209,8 +204,6 @@ func (s *Service) canModify(ctx context.Context, tripID, userID int64, role Role
 	return old, nil
 }
 
-// Update memakai validasi yang sama dengan Create. Jika nominal dan mata uang tidak
-// berubah, kurs lama dipertahankan (tidak dihitung ulang dengan kurs hari ini).
 func (s *Service) Update(ctx context.Context, tripID, userID int64, role Role, expenseID int64, in CreateInput) (Expense, error) {
 	e, err := validate(in, s.Now())
 	if err != nil {
@@ -239,7 +232,6 @@ func (s *Service) Delete(ctx context.Context, tripID, userID int64, role Role, e
 	return s.Repo.DeleteExpense(ctx, tripID, expenseID)
 }
 
-// convertToBase mengonversi nominal ke mata uang dasar trip.
 func (s *Service) convertToBase(ctx context.Context, tripID int64, amount Money, currency string) (Money, error) {
 	base, err := s.Repo.TripBaseCurrency(ctx, tripID)
 	if err != nil {
@@ -279,8 +271,6 @@ func (s *Service) GetBudget(ctx context.Context, tripID int64) (BudgetSummary, e
 	}, nil
 }
 
-// SetBudget mengubah anggaran total trip (dalam mata uang dasar trip).
-// Hanya owner trip yang boleh mengatur anggaran.
 func (s *Service) SetBudget(ctx context.Context, tripID int64, role Role, in BudgetInput) (BudgetSummary, error) {
 	if role != RoleOwner {
 		return BudgetSummary{}, ErrForbidden
@@ -321,8 +311,6 @@ func validate(in CreateInput, now time.Time) (Expense, error) {
 	}, nil
 }
 
-// sanitizeText membuang karakter kontrol dan merapikan spasi.
-// Escape HTML tetap dilakukan oleh html/template saat render.
 func sanitizeText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
