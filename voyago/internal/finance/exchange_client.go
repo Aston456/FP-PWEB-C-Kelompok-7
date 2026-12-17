@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	rateCacheTTL = time.Hour // kurs harian tidak perlu diambil ulang tiap request
-	maxRateBody  = 64 << 10  // batas ukuran respons API: 64 KB
+	rateCacheTTL = time.Hour
+	maxRateBody  = 64 << 10
 )
 
 type cachedRate struct {
@@ -21,8 +21,6 @@ type cachedRate struct {
 	fetchedAt time.Time
 }
 
-// ExchangeClient mengambil kurs dari Frankfurter (https://frankfurter.dev, tanpa API key).
-// Hasilnya di-cache 1 jam; jika API sedang gagal, kurs lama dari cache tetap dipakai.
 type ExchangeClient struct {
 	httpClient *http.Client
 	baseURL    string
